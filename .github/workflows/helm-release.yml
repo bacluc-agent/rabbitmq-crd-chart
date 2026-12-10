@@ -10,8 +10,12 @@ permissions:
   packages: write
 
 env:
-  HELM_VERSION: 4.1.0
   HELM_IMAGE: ghcr.io/appuio/helm-v4
+  # renovate: datasource=docker depName=ghcr.io/appuio/helm-v4
+  HELM_VERSION: 4.1.0
+  ORAS_IMAGE: ghcr.io/oras-project/oras
+  # renovate: datasource=docker depName=ghcr.io/oras-project/oras
+  ORAS_VERSION: v1.2.3
 
 jobs:
   publish:
@@ -43,7 +47,7 @@ jobs:
           git fetch origin +refs/heads/main:refs/remotes/origin/main
           if [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]]; then
             CHART_NAME="$(grep '^name:' Chart.yaml | awk '{print $2}')"
-            docker run --rm --entrypoint sh ghcr.io/oras-project/oras:v1.2.3 -c \
+            docker run --rm --entrypoint sh "$ORAS_IMAGE:$ORAS_VERSION" -c \
               'oras login ghcr.io -u "$1" -p "$2" && oras tag "$3" latest' \
               sh "${{ github.actor }}" "${{ secrets.GITHUB_TOKEN }}" \
               "ghcr.io/${{ github.repository }}/$CHART_NAME:$VERSION"
