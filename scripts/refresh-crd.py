@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Refresh templates/crd/rabbitmqclusters.rabbitmq.com.yaml from the
-rabbitmq/cluster-operator tag pinned in Chart.yaml.
+rabbitmq/cluster-operator tag pinned by Chart.yaml appVersion.
 
 Usage: scripts/refresh-crd.py [--check]
 """
+import difflib
 import os
 import re
 import sys
@@ -15,14 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CHART = ROOT / "Chart.yaml"
 CRD = ROOT / "templates" / "crd" / "rabbitmqclusters.rabbitmq.com.yaml"
-PIN_KEY = "rabbitmq-operator-version"
 RESOURCE_POLICY = "helm.sh/resource-policy"
-LABELS = {
-    "app.kubernetes.io/component": "rabbitmq-operator",
-    "app.kubernetes.io/name": "rabbitmq-cluster-operator",
-    "app.kubernetes.io/part-of": "rabbitmq",
-    "servicebinding.io/provisioned-service": "'true'",
-}
 CRD_NAME = "rabbitmqclusters.rabbitmq.com"
 MIN_BYTES = 100_000
 URL = ("https://raw.githubusercontent.com/rabbitmq/cluster-operator/"
@@ -149,49 +143,10 @@ def normalise(raw, where):
 
 def chart_pin():
     lines = read_text(CHART, "Chart.yaml").split("\n")
-    header, rest = find(lines, "annotations", 0)
+    header, raw = find(lines, "appVersion", 0)
     if header is None:
-        die(f"annotations.{PIN_KEY} missing from {CHART}")
-    if rest:
-        die(f"annotations in {CHART} is not a block mapping")
-    end = block_end(lines, header, 0)
-    children = child_indent(lines, header + 1, end, 2)
-    values = []
-    for index in range(header + 1, end):
-        line = lines[index]
-        if ignorable(line) or indent(line) != children:
-            continue
-        key, raw = split_entry(line, children)
-        if key == PIN_KEY:
-            values.append(scalar(raw, f"annotations.{PIN_KEY} in {CHART}"))
-    if len(values) != 1:
-        die(f"annotations.{PIN_KEY} appears {len(values)} times in {CHART}")
-    return normalise(values[0], f"annotations.{PIN_KEY} in {CHART}")
-
-
-def read_marker(text):
-    lines = text.split("\n")
-    metadata, metadata_rest = find(lines, "metadata", 0)
-    if metadata is None or metadata_rest:
-        die(f"metadata is missing from {CRD}")
-    metadata_end = block_end(lines, metadata, 0)
-    children = child_indent(lines, metadata + 1, metadata_end, 2)
-    annotations, _ = find(lines, "annotations", children, metadata + 1, metadata_end)
-    if annotations is None:
-        die(f"annotations.{PIN_KEY} missing from {CRD}")
-    end = block_end(lines, annotations, children)
-    annotation_indent = child_indent(lines, annotations + 1, end, children + 2)
-    values = []
-    for index in range(annotations + 1, end):
-        line = lines[index]
-        if ignorable(line) or indent(line) != annotation_indent:
-            continue
-        key, raw = split_entry(line, annotation_indent)
-        if key == PIN_KEY:
-            values.append(scalar(raw, f"annotations.{PIN_KEY} in {CRD}"))
-    if len(values) != 1:
-        die(f"annotations.{PIN_KEY} appears {len(values)} times in {CRD}")
-    return normalise(values[0], f"annotations.{PIN_KEY} in {CRD}")
+        die(f"appVersion missing from {CHART}")
+    return normalise(scalar(raw, f"appVersion in {CHART}"), f"appVersion in {CHART}")
 
 
 def fetch(version):
@@ -263,19 +218,18 @@ def insert_block(lines, at, level, key, wanted):
     return lines[:at] + block + lines[at:]
 
 
-def transform(text, version):
+def transform(text):
     lines = text.split("\n")
     try:
         start = lines.index("apiVersion: apiextensions.k8s.io/v1")
     except ValueError:
         die("upstream has no top-level apiVersion: apiextensions.k8s.io/v1")
-    lines = lines[start:]
 
-    kind, kind_rest = find(lines, "kind", 0)
+    kind, kind_rest = find(lines, "kind", 0, start)
     if kind is None or scalar(kind_rest, "upstream kind") != "CustomResourceDefinition":
         die(f"upstream kind is {kind_rest!r}, not a CustomResourceDefinition")
 
-    metadata, metadata_rest = find(lines, "metadata", 0)
+    metadata, metadata_rest = find(lines, "metadata", 0, start)
     if metadata is None or metadata_rest:
         die("upstream has no top-level metadata mapping")
     metadata_end = block_end(lines, metadata, 0)
@@ -284,26 +238,65 @@ def transform(text, version):
     if name is None or scalar(name_rest, "upstream metadata.name") != CRD_NAME:
         die(f"upstream metadata.name is not {CRD_NAME}")
 
-    annotations_wanted = {PIN_KEY: f'"{version}"', RESOURCE_POLICY: "keep"}
-    annotations, _ = find(lines, "annotations", children, metadata + 1, metadata_end)
-    if annotations is None:
-        lines = insert_block(lines, metadata + 1, children, "annotations", annotations_wanted)
+    annotations = {RESOURCE_POLICY: "keep"}
+    header, _ = find(lines, "annotations", children, metadata + 1, metadata_end)
+    if header is None:
+        lines = insert_block(lines, metadata + 1, children, "annotations", annotations)
     else:
-        replace_header(lines, annotations, "annotations", children)
-        lines = upsert(lines, annotations, children, annotations_wanted)
-
-    metadata_end = block_end(lines, metadata, 0)
-    labels, _ = find(lines, "labels", children, metadata + 1, metadata_end)
-    if labels is None:
-        annotations, _ = find(lines, "annotations", children, metadata + 1, metadata_end)
-        at = block_end(lines, annotations, children) if annotations is not None else metadata + 1
-        lines = insert_block(lines, at, children, "labels", LABELS)
-    else:
-        replace_header(lines, labels, "labels", children)
-        lines = upsert(lines, labels, children, LABELS)
+        replace_header(lines, header, "annotations", children)
+        lines = upsert(lines, header, children, annotations)
 
     result = "\n".join(lines)
     return result if result.endswith("\n") else result + "\n"
+
+
+def show_diff(old, new, old_label, new_label):
+    diff = difflib.unified_diff(
+        old.splitlines(keepends=True),
+        new.splitlines(keepends=True),
+        fromfile=old_label,
+        tofile=new_label,
+    )
+    print("".join(diff), end="")
+
+
+def generate():
+    version = chart_pin()
+    upstream = decode(fetch(version))
+    generated = transform(upstream)
+    print(f"rabbitmq cluster-operator v{version}")
+    show_diff(upstream, generated, "upstream", "generated")
+    return generated
+
+
+def regenerate():
+    generated = generate()
+    try:
+        committed = CRD.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        committed = None
+    except (OSError, UnicodeDecodeError) as exc:
+        die(f"cannot read {CRD}: {exc}")
+    if committed == generated:
+        print(f"up to date: {CRD.relative_to(ROOT).as_posix()}")
+        return 0
+    if committed is not None:
+        show_diff(committed, generated, "committed", "generated")
+    write_atomic(generated.encode("utf-8"))
+    print(f"updated {CRD.relative_to(ROOT).as_posix()}")
+    return 0
+
+
+def check():
+    generated = generate()
+    committed = read_text(CRD, "CRD")
+    if committed == generated:
+        print(f"ok: {CRD.relative_to(ROOT).as_posix()} matches Chart.yaml appVersion")
+        return 0
+    show_diff(committed, generated, "committed", "generated")
+    print(f"refresh-crd: {CRD.relative_to(ROOT).as_posix()} does not match "
+          f"Chart.yaml appVersion", file=sys.stderr)
+    return 1
 
 
 def write_atomic(data):
@@ -326,34 +319,6 @@ def write_atomic(data):
                 os.unlink(temporary)
             except OSError:
                 pass
-
-
-def regenerate():
-    version = chart_pin()
-    new = transform(decode(fetch(version)), version).encode("utf-8")
-    try:
-        old = CRD.read_bytes()
-    except FileNotFoundError:
-        old = None
-    except OSError as exc:
-        die(f"cannot read {CRD}: {exc}")
-    if old == new:
-        print(f"up to date (v{version})")
-        return 0
-    write_atomic(new)
-    print(f"updated {CRD.relative_to(ROOT).as_posix()} -> v{version}")
-    return 0
-
-
-def check():
-    version = chart_pin()
-    marker = read_marker(read_text(CRD, "CRD"))
-    if marker == version:
-        print(f"ok (v{version})")
-        return 0
-    print(f"refresh-crd: Chart.yaml pins {version} but CRD declares {marker}",
-          file=sys.stderr)
-    return 1
 
 
 def main(argv):

@@ -19,6 +19,7 @@ jobs:
     env:
       HEAD_REF: ${{ github.event.pull_request.head.ref }}
       HELM_IMAGE: ghcr.io/appuio/helm-v4
+      # renovate: datasource=docker depName=ghcr.io/appuio/helm-v4
       HELM_VERSION: 4.1.0
     steps:
       - name: Checkout
@@ -39,14 +40,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add templates/crd/rabbitmqclusters.rabbitmq.com.yaml
-          pin="$(awk -F'"' '/rabbitmq-operator-version:/ {print $2; exit}' Chart.yaml)"
+          pin="$(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2; exit}' Chart.yaml)"
           git commit -m "chore(crd): sync CRD with rabbitmq cluster-operator ${pin#v}"
           git push origin "HEAD:${HEAD_REF}"
       - name: Configure Helm registry
         run: |
           mkdir -p "$HOME/.config/helm/registry"
           echo '{}' > "$HOME/.config/helm/registry/config.json"
-      - name: Check CRD pin
+      - name: Check CRD matches Chart.yaml appVersion
         run: python3 scripts/refresh-crd.py --check
       - name: Lint chart
         run: scripts/helm-docker.sh lint .

@@ -12,9 +12,11 @@ helm install crds oci://ghcr.io/vshn/rabbitmq-crd-chart/rabbitmq-crd --version 0
 
 ## CRD updates
 
-`Chart.yaml` pins the RabbitMQ Cluster Operator version in `annotations.rabbitmq-operator-version`. Renovate bumps that pin. On a pull request, the `Refresh CRD` workflow regenerates `templates/crd/rabbitmqclusters.rabbitmq.com.yaml` from the matching upstream tag and commits it into the same PR.
+`Chart.yaml` pins the RabbitMQ Cluster Operator tag in `appVersion`, which has a Renovate comment so Renovate updates it to the latest release. On a pull request, the `Refresh CRD` workflow regenerates `templates/crd/rabbitmqclusters.rabbitmq.com.yaml` from that tag and commits it into the same PR.
 
-Run `python3 scripts/refresh-crd.py` locally to refresh the CRD, and `python3 scripts/refresh-crd.py --check` to verify offline that it matches the pin. Both need only Python 3 and its standard library.
+The refresh is textual: the generated CRD is identical to the upstream manifest except for the added `helm.sh/resource-policy: keep` annotation. The script prints the upstream-to-generated diff, so the pipeline output shows that only that annotation was added. When the committed CRD changes, it also prints the committed-to-generated diff.
+
+Run `python3 scripts/refresh-crd.py` locally to refresh the CRD, and `python3 scripts/refresh-crd.py --check` to verify that the committed CRD exactly matches `appVersion`. Both need only Python 3 and its standard library, plus network access to fetch the upstream manifest.
 
 ## Release
 
